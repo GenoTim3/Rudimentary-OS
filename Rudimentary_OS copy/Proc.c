@@ -2,7 +2,10 @@
 #include "strings.h"
 
 void kernel_msg(char *str_nt);                // kernel.c
-void user_enter(usize entry, usize sp);       // switch.s
+void trap_resume(u32 *frame, usize sepc);     // switch.s, no return
+void kernel_all_done(void);                   // kernel.c, no return
+
+#define TRACE_SWITCH 0                        // 1 = print every context switch
 
 // flat program images, linked into the "hard drive" by kernel.ld
 extern u8 _binary_prog_a_bin_start[];
@@ -77,6 +80,7 @@ proc_t *proc_create(u32 prog) {
     p->sp         = stack + STACK_PAGES * PAGE_SIZE;
     for (u32 r = 0; r < 32; r += 1)
         p->regs[r] = 0;
+    p->regs[2]    = p->sp;      // x2 = sp, first dispatch restores it from here
 
     proc_count += 1;
     return p;
@@ -113,6 +117,66 @@ void proc_run_first(void) {
     p->state = PROC_RUNNING;
     proc_current = p;
     kernel_msg("enter U-mode, pid 0\n");
-    user_enter(p->entry, p->sp);
+
+    // build pid 0's frame at the top of the ISR stack and "return" into it
+    u32 *frame = (u32 *) (ISR_STACK_TOP - TRAP_FRAME_BYTES);
+    for (u32 r = 0; r < 32; r += 1)
+        frame[r] = p->regs[r];
+    trap_resume(frame, p->sepc);
     // no-return
+}
+
+// next READY process after the current one in pid order (the current one comes
+// last, so a lone runnable process keeps running). 0 if nobody is READY.
+static proc_t *pick_next(void) {
+    u32 start = proc_current ? proc_current->pid : proc_count - 1;
+    for (u32 i = 1; i <= proc_count; i += 1) {
+        proc_t *q = &proc_table[(start + i) % proc_count];
+        if (q->state == PROC_READY)
+            return q;
+    }
+    return 0;
+}
+
+void proc_schedule(void) {
+    proc_t *cur = proc_current;
+    if (cur->state == PROC_RUNNING)
+        cur->state = PROC_READY;
+
+    proc_t *next = pick_next();
+    if (next == 0) {
+        kernel_all_done();      // every process is DONE: shut down
+        return;
+    }
+#if TRACE_SWITCH
+    if (next != cur) {
+        msg_num("[sched] ", cur->pid, FMT_DEC);
+        msg_num(" -> ", next->pid, FMT_DEC);
+        kernel_msg("\n");
+    }
+#endif
+    next->state = PROC_RUNNING;
+    proc_current = next;
+}
+
+void proc_exit(proc_t *p) {
+    p->state = PROC_DONE;
+    msg_num("[kernel] pid ", p->pid, FMT_DEC);
+    kernel_msg(" exited\n");
+    proc_schedule();
+}
+
+int proc_owns_range(proc_t *p, usize addr, usize len) {
+    usize end = addr + len;
+    if (end < addr)
+        return 0;                                   // wrapped around
+    usize code_lo = p->base;
+    usize code_hi = p->base + p->code_pages * PAGE_SIZE;
+    usize stk_lo  = p->stack_base;
+    usize stk_hi  = p->stack_base + STACK_PAGES * PAGE_SIZE;
+    if (addr >= code_lo && end <= code_hi)
+        return 1;
+    if (addr >= stk_lo && end <= stk_hi)
+        return 1;
+    return 0;
 }

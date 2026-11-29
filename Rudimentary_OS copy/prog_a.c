@@ -1,8 +1,9 @@
 #include "user.h"
 
-// tuning knobs (set properly in checkpoint 3)
-#define A_ROUNDS  3
-#define A_ITERS   2000000       // loop iterations per round
+// tuning knobs: 3 x A and 2 x B share one CPU, so total run time ~ 5 x (rounds x time per round).
+// Run once, read the run time the kernel prints at shutdown, scale ITERS to land at ~45 s.
+#define A_ROUNDS  10
+#define A_ITERS   160000000u     // loop iterations per round
 #define A_N       64
 
 static u32 work(u32 *d, u32 n, u32 iters) {
@@ -22,11 +23,7 @@ PROG_ENTRY void prog_main(void) {
 
     for (u32 r = 1; r <= A_ROUNDS; r += 1) {
         u32 acc = work(data, A_N, A_ITERS);
-        usys_puts("[A] round ");
-        usys_put_u32(r);
-        usys_puts(" acc ");
-        usys_put_u32(acc);
-        usys_puts("\n");
+        usys_report("A", r, A_ROUNDS, "acc", acc);
     }
     usys_exit();
 }
